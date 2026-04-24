@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hệ thống Điểm danh Thông minh</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background-color: #f3f4f6; }
+    
+    /* Làm đẹp khung camera */
+    #reader { 
+      border: none !important; 
+      border-radius: 0.75rem; 
+      overflow: hidden; 
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+    }
+    
+    /* Tùy chỉnh các nút mặc định của thư viện */
+    #reader button {
+      background-color: #2563eb; color: white; padding: 0.5rem 1.2rem;
+      border-radius: 0.375rem; font-weight: 500; font-size: 0.875rem;
+      border: none; cursor: pointer; transition: background-color 0.2s;
+      margin-top: 10px; margin-bottom: 10px;
+    }
+    #reader button:hover { background-color: #1d4ed8; }
+    #reader select {
+      padding: 0.5rem; border-radius: 0.375rem; border: 1px solid #d1d5db; margin-bottom: 10px;
+    }
+    
+    /* Hiệu ứng nhấp nháy khi quét thành công */
+    @keyframes flash {
+      0% { opacity: 1; }
+      50% { opacity: 0.5; }
+      100% { opacity: 1; }
+    }
+    .flash-effect { animation: flash 0.3s ease-in-out; }
+  </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+  <div class="bg-white p-6 md:p-8 rounded-2xl shadow-xl w-full max-w-md mx-auto relative overflow-hidden">
+    
+    <div class="text-center mb-6">
+      <h1 class="text-2xl font-bold text-gray-800 tracking-tight">Kiểm tra Thẻ tham dự</h1>
+      <p class="text-sm text-gray-500 mt-1">Đưa mã QR vào trung tâm khung hình</p>
+    </div>
+
+    <div id="reader" class="w-full bg-gray-50 relative z-10"></div>
+
+    <div id="camera-permission-request" class="text-center mt-6 hidden">
+        <button id="start-scanning-btn" class="bg-blue-600 text-white font-medium py-3 px-6 rounded-lg shadow hover:bg-blue-700 w-full transition">
+            Bật Camera Quét Mã
+        </button>
+    </div>
+
+    <div id="result-container" class="mt-6 p-4 rounded-xl text-center font-medium transition-all duration-300 min-h-[80px] flex flex-col items-center justify-center bg-gray-50 border border-gray-100">
+      <div id="result-icon" class="mb-2 hidden">
+        </div>
+      <p id="result-message" class="text-gray-600 text-base">Hệ thống đang sẵn sàng...</p>
+    </div>
+    
+  </div>
+
+  <script>
+    // ==========================================
+    // 1. CẤU HÌNH API
+    // ==========================================
+    const APP_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyg1SCJ8PnaNSrVDAtahDWTeeznkkoqe_4cHJ7hjGQQJwjkJ4jpKdgCAiGte9lg03oq/exec';
+
+    let isScanning = false;
+    let html5QrCode;
+
+    // ==========================================
+    // 2. HỆ THỐNG ÂM THANH & RUNG
+    // ==========================================
+    
+    // Tạo tiếng bíp chuyên nghiệp bằng Web Audio API
+    function playBeep(type = 'success') {
+      try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator();
+        const gainNode = ctx.createGain();
+        
+        if (type === 'success') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(880, ctx.currentTime); // Tần số cao, dứt khoát
+          gainNode.gain.setValueAtTime(0.1, ctx.currentTime);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.15); // Dài 150ms
+        } else if (type === 'error') {
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(300, ctx.currentTime); // Tần số trầm, cảnh báo
+          gainNode.gain.setValueAtTime(0.1, ctx.currentTime);
+          
+          // Tạo 2 tiếng bíp liền nhau cho lỗi
+          osc.start();
+          gainNode.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+          osc.stop(ctx.currentTime + 0.3);
+        }
+
+        osc.connect(gainNode);
+        gainNode.connect(ctx.destination);
+      } catch (e) {
+        console.log("Trình duyệt không hỗ trợ AudioContext");
+      }
+    }
+
+    // Rung điện thoại
+    function triggerVibration(type = 'success') {
+      if (!navigator.vibrate) return;
+      if (type === 'success') {
+        navigator.vibrate(100); // Rung ngắn
+      } else {
+        navigator.vibrate([100, 50, 100]); // Rung 2 nhịp
+      }
+    }
+
+    // ==========================================
+    // 3. QUẢN LÝ GIAO DIỆN (UI)
+    // ==========================================
+    
+    const icons = {
+      loading: `<svg class="animate-spin h-6 w-6 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>`,
+      success: `<svg class="h-8 w-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>`,
+      warn: `<svg class="h-8 w-8 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>`,
+      error: `<svg class="h-8 w-8 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>`
+    };
+
+    function setUIState(state, message) {
+      const containerEl = document.getElementById('result-container');
+      const messageEl = document.getElementById('result-message');
+      const iconEl = document.getElementById('result-icon');
+
+      messageEl.textContent = message;
+      iconEl.style.display = 'block';
+
+      // Xóa các class cũ
+      containerEl.className = 'mt-6 p-4 rounded-xl text-center font-medium transition-all duration-300 min-h-[80px] flex flex-col items-center justify-center border';
+
+      switch (state) {
+        case 'loading':
+          iconEl.innerHTML = icons.loading;
+          containerEl.classList.add('bg-blue-50', 'border-blue-200', 'text-blue-800');
+          break;
+        case 'success':
+          iconEl.innerHTML = icons.success;
+          containerEl.classList.add('bg-green-50', 'border-green-200', 'text-green-800', 'flash-effect');
+          setTimeout(() => containerEl.classList.remove('flash-effect'), 300);
+          break;
+        case 'warn':
+          iconEl.innerHTML = icons.warn;
+          containerEl.classList.add('bg-yellow-50', 'border-yellow-200', 'text-yellow-800');
+          break;
+        case 'error':
+          iconEl.innerHTML = icons.error;
+          containerEl.classList.add('bg-red-50', 'border-red-200', 'text-red-800');
+          break;
+        default:
+          iconEl.style.display = 'none';
+          containerEl.classList.add('bg-gray-50', 'border-gray-100', 'text-gray-600');
+      }
+    }
+
+    // ==========================================
+    // 4. LOGIC XỬ LÝ QUÉT MÃ
+    // ==========================================
+
+    function onScanSuccess(decodedText) {
+      if (isScanning) return; 
+      isScanning = true;
+      
+      // Tạm dừng việc quét hình ảnh mới để tránh quét đúp
+      if (html5QrCode.getState() === Html5QrcodeScannerState.SCANNING) {
+         html5QrCode.pause();
+      }
+
+      setUIState('loading', 'Đang xử lý dữ liệu...');
+
+      fetch(APP_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ qrData: decodedText })
+      })
+      .then(response => response.json())
+      .then(data => {
+        setUIState(data.status, data.message);
+        
+        // Kích hoạt âm thanh và rung tương ứng
+        if (data.status === 'success') {
+          playBeep('success');
+          triggerVibration('success');
+        } else {
+          playBeep('error');
+          triggerVibration('error');
+        }
+
+        // Tự động reset và tiếp tục quét sau 2.5 giây
+        setTimeout(() => {
+          isScanning = false;
+          setUIState('default', 'Sẵn sàng quét mã tiếp theo...');
+          if (html5QrCode.getState() === Html5QrcodeScannerState.PAUSED) {
+            html5QrCode.resume();
+          }
+        }, 2500);
+
+      })
+      .catch(error => {
+        console.error("Lỗi:", error);
+        setUIState('error', 'Lỗi kết nối mạng!');
+        playBeep('error');
+        triggerVibration('error');
+        
+        setTimeout(() => {
+          isScanning = false;
+          setUIState('default', 'Sẵn sàng quét mã tiếp theo...');
+          if (html5QrCode.getState() === Html5QrcodeScannerState.PAUSED) {
+            html5QrCode.resume();
+          }
+        }, 3000);
+      });
+    }
+
+    // ==========================================
+    // 5. KHỞI TẠO CAMERA
+    // ==========================================
+
+    document.addEventListener('DOMContentLoaded', () => {
+      html5QrCode = new Html5Qrcode("reader");
+      const startBtn = document.getElementById('start-scanning-btn');
+      const permissionDiv = document.getElementById('camera-permission-request');
+
+      // Tối ưu hóa cấu hình quét để bắt nét nhanh hơn
+      const config = { 
+        fps: 15, // Tăng khung hình để nhận diện nhạy hơn
+        qrbox: { width: 250, height: 250 },
+        aspectRatio: 1.0
+      };
+
+      const startScanning = () => {
+        permissionDiv.classList.add('hidden');
+        setUIState('loading', 'Đang kết nối Camera...');
+        
+        // Buộc trình duyệt hiểu đây là tương tác của người dùng để cấp quyền Audio (rất quan trọng cho iOS Safari)
+        try {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          ctx.resume();
+        } catch(e) {}
+        
+        html5QrCode.start(
+          { facingMode: "environment" }, 
+          config,
+          onScanSuccess,
+          (error) => { /* Bỏ qua log các khung hình không chứa QR */ }
+        ).then(() => {
+          setUIState('default', 'Vui lòng đưa mã QR vào khung hình...');
+        }).catch(err => {
+          setUIState('error', 'Không thể bật camera. Vui lòng kiểm tra quyền!');
+          permissionDiv.classList.remove('hidden'); 
+        });
+      };
+
+      // Tự động bật camera khi vào trang
+      startScanning();
+      
+      // Nút dự phòng nếu trình duyệt chặn tự động bật camera
+      startBtn.addEventListener('click', startScanning);
+    });
+  </script>
+</body>
+</html>
